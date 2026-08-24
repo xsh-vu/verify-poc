@@ -1,0 +1,21 @@
+# Copy this file to terraform.tfvars and fill in the values.
+# terraform.tfvars is git-ignored — never commit real credentials.
+
+# Existing MongoDB Atlas project ID (Atlas UI → Project Settings)
+project_id = "YOUR_ATLAS_PROJECT_ID"
+
+# Atlas region names use underscore format (not AWS dash format)
+# Common values: US_EAST_1, US_EAST_2, US_WEST_2, EU_WEST_1, AP_SOUTHEAST_1
+site_a_region = "AP_SOUTHEAST_1"   # primary region
+site_b_region = "US_EAST_1"        # read-only replica (near your client for nearest-read demo)
+
+# Set to false to deploy single-region (shows the mechanism, not a measured delta)
+multi_region = true
+
+# Database credentials — choose a strong password
+db_username = "main_admin"
+db_password = "CHANGE_ME"
+
+# Your workstation's public IP in CIDR notation
+# Find it: curl -s https://checkip.amazonaws.com
+allowed_ip = "YOUR_PUBLIC_IP/32"

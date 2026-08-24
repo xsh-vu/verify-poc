@@ -1,0 +1,29 @@
+# Node scripts — superseded by the Java implementations in scripts-java/
+scripts/
+
+# Presenter/build notes — internal, not for the customer repo
+DEMO.md
+CLAUDE.md
+PLAN.md
+
+# Maven shade-plugin build artifact
+scripts-java/dependency-reduced-pom.xml
+
+# Terraform — credentials and local state never committed
+terraform/terraform.tfvars
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/*.tfstate
+terraform/*.tfstate.backup
+terraform/*.tfplan
+
+# Java build output
+scripts-java/target/
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.iml
