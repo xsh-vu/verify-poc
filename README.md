@@ -198,8 +198,8 @@ Core tenant record. Static during the demo. Seeded once by `Seed.java`.
 
 | Index | Type | Purpose |
 |---|---|---|
-| `{ hostname: 1 }` | unique | O(1) hostname lookup — replaces ZooKeeper O(N) tree scan |
-| `{ id: 1 }` | unique | O(1) UUID reverse lookup |
+| `{ hostname: 1 }` | unique | 
+| `{ id: 1 }` | unique |
 | `{ tenantPlans: 1 }` | multikey | Plan membership queries |
 | `{ geography: 1, status: 1 }` | compound | Regional active-tenant queries |
 | `{ "extendedData.key": 1, "extendedData.value": 1 }` | compound | KV attribute lookup via `$elemMatch` |
