@@ -27,3 +27,6 @@ scripts-java/target/
 .idea/
 .vscode/
 *.iml
+
+# Task Dispatcher config — contains credentials, never commit
+scripts-java/.env
