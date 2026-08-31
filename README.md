@@ -20,11 +20,22 @@ transactions, and nearest-node reads.
 ## Repository layout
 
 ```
+pom.xml                         Aggregator — builds agent-session then scripts-java
+
 terraform/
   main.tf                       Atlas project ref, cluster, database user, IP access list
   variables.tf                  Input variables
   outputs.tf                    Connection string output
   terraform.tfvars.example      Copy to terraform.tfvars and fill in credentials
+
+agent-session/                  Standalone session-heartbeat + crash-detection library
+  src/main/java/com/ibm/verify/session/
+    AgentSession.java     One-line facade (register/renew/close) + index setup
+    SessionHeartbeat.java Register + renew a session (ZK ephemeral-node equivalent)
+    SessionMonitor.java   Detects lapsed heartbeats, invokes the recovery hook
+    SessionListener.java  The customer's follow-up-action hook
+    SessionMonitorApp.java Ready-to-run standalone monitor process
+  README.md               How to use it in an agent and as a monitor (see also HEARTBEAT.md)
 
 scripts-java/
   pom.xml
@@ -34,6 +45,7 @@ scripts-java/
     WatchWaves.java     Change stream wave orchestrator + ACID transactions
     WatchHierarchy.java Hierarchical notifications: agent → datacenter → geography
     NearestReads.java   Read preference latency comparison (primary vs. nearest)
+    TaskDispatcher.java + AgentWorker/…  Consumer-group POC (uses agent-session)
 ```
 
 ---
@@ -79,11 +91,17 @@ terraform destroy
 
 ## Step 2 — Build
 
+Build the whole reactor from the repo root (builds the `agent-session` library first,
+then the demo which consumes it):
+
 ```sh
-cd scripts-java
 mvn -q package
-# produces: target/verify-demo.jar
+# produces: agent-session/target/agent-session-1.0-SNAPSHOT.jar   (reusable library)
+#           scripts-java/target/verify-demo.jar                    (runnable demo jar)
 ```
+
+The `verify-demo.jar` bundles the `agent-session` classes, so the demos and the
+standalone `com.ibm.verify.session.SessionMonitorApp` both run from it.
 
 ---
 

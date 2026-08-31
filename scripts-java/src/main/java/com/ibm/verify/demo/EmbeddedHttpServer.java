@@ -1,13 +1,16 @@
 package com.ibm.verify.demo;
 
+import com.mongodb.client.MongoCollection;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.bson.Document;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.Executors;
 
@@ -15,8 +18,10 @@ import java.util.concurrent.Executors;
  * EmbeddedHttpServer — lightweight JDK HttpServer exposing four endpoints:
  *
  *   POST   /agents/add       → register a new agent, returns 201 {"agentId":"agent-N"}
- *   DELETE /agents/{id}      → deregister agent by ID, returns 200 or 404
+ *   DELETE /agents/{id}      → deregister agent by ID (graceful), returns 200 or 404
+ *   POST   /agents/{id}/kill → simulate a crash: stop the heartbeat without cleanup
  *   GET    /agents           → list live agent IDs as JSON array
+ *   GET    /sessions         → live agentSessions with heartbeat age as JSON
  *   GET    /report           → full observability report as JSON
  */
 public class EmbeddedHttpServer {
@@ -31,13 +36,16 @@ public class EmbeddedHttpServer {
         return v != null ? Integer.parseInt(v) : def;
     }
 
-    private final AgentRegistry     registry;
+    private final AgentRegistry      registry;
     private final ObservabilityStore store;
+    private final MongoCollection<Document> sessions;
     private       HttpServer         server;
 
-    public EmbeddedHttpServer(AgentRegistry registry, ObservabilityStore store) {
+    public EmbeddedHttpServer(AgentRegistry registry, ObservabilityStore store,
+                              MongoCollection<Document> sessions) {
         this.registry = registry;
         this.store    = store;
+        this.sessions = sessions;
     }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -47,7 +55,8 @@ public class EmbeddedHttpServer {
         server.setExecutor(Executors.newCachedThreadPool());
 
         server.createContext("/agents/add", this::handleAdd);
-        server.createContext("/agents",     this::handleAgents);  // catches /agents and /agents/{id}
+        server.createContext("/agents",     this::handleAgents);  // /agents, /agents/{id}, /agents/{id}/kill
+        server.createContext("/sessions",   this::handleSessions);
         server.createContext("/report",     this::handleReport);
 
         server.start();
@@ -98,6 +107,20 @@ public class EmbeddedHttpServer {
             return;
         }
 
+        // POST /agents/{id}/kill → simulate a crash (heartbeat stops, no cleanup)
+        if ("POST".equals(method) && path.startsWith("/agents/") && path.endsWith("/kill")) {
+            String agentId = path.substring("/agents/".length(), path.length() - "/kill".length());
+            if (agentId.isEmpty()) {
+                send(ex, 400, "text/plain", "Missing agent ID in path");
+                return;
+            }
+            boolean killed = registry.kill(agentId);
+            send(ex, killed ? 200 : 404, "application/json",
+                    killed ? "{\"crashed\":\"" + agentId + "\"}"
+                           : "{\"error\":\"agent not found\",\"agentId\":\"" + agentId + "\"}");
+            return;
+        }
+
         if ("DELETE".equals(method) && path.startsWith("/agents/")) {
             String agentId = path.substring("/agents/".length());
             if (agentId.isEmpty()) {
@@ -116,6 +139,32 @@ public class EmbeddedHttpServer {
         }
 
         send(ex, 404, "text/plain", "Not Found");
+    }
+
+    /** GET /sessions → live agentSessions with heartbeat age (ms) as JSON */
+    private void handleSessions(HttpExchange ex) throws IOException {
+        if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
+            send(ex, 405, "text/plain", "Method Not Allowed");
+            return;
+        }
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (Document s : sessions.find()) {
+            if (!first) sb.append(",");
+            first = false;
+            Date hb  = s.getDate("lastHeartbeat");
+            long age = hb != null ? now - hb.getTime() : -1;
+            sb.append("\n  {\"sessionId\":\"").append(s.get("_id")).append("\"")
+              .append(",\"agentId\":\"").append(s.getString("agentId")).append("\"")
+              .append(",\"agentType\":\"").append(s.getString("agentType")).append("\"")
+              .append(",\"site\":\"").append(s.getString("site")).append("\"")
+              .append(",\"status\":\"").append(s.getString("status")).append("\"")
+              .append(",\"heartbeatAgeMs\":").append(age)
+              .append("}");
+        }
+        sb.append(first ? "]" : "\n]");
+        send(ex, 200, "application/json", sb.toString());
     }
 
     /** GET /report → full observability report as JSON */

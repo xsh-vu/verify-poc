@@ -1,5 +1,6 @@
 package com.ibm.verify.demo;
 
+import com.ibm.verify.session.SessionHeartbeat;
 import com.mongodb.client.ChangeStreamIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Aggregates;
@@ -49,8 +50,11 @@ public class AgentWorker implements Runnable {
 
     // ── Instance state ────────────────────────────────────────────────────────
     final String agentId;
+    private final String agentType;
+    private final String site;
     private final MongoCollection<Document> jobQueue;
     private final ObservabilityStore        store;
+    private final SessionHeartbeat          heartbeat;
     private final Random                    rng   = new Random();
     private final AtomicBoolean             running = new AtomicBoolean(true);
 
@@ -59,15 +63,22 @@ public class AgentWorker implements Runnable {
 
     public AgentWorker(String agentId,
                        MongoCollection<Document> jobQueue,
-                       ObservabilityStore store) {
-        this.agentId  = agentId;
-        this.jobQueue = jobQueue;
-        this.store    = store;
+                       MongoCollection<Document> sessions,
+                       ObservabilityStore store,
+                       String agentType,
+                       String site) {
+        this.agentId   = agentId;
+        this.agentType = agentType;
+        this.site      = site;
+        this.jobQueue  = jobQueue;
+        this.store     = store;
+        this.heartbeat = new SessionHeartbeat(sessions, agentId, agentType, site);
     }
 
     // ── Runnable ──────────────────────────────────────────────────────────────
     @Override
     public void run() {
+        heartbeat.start();   // register session + begin heartbeats (ZK ephemeral-node equivalent)
         System.out.println(ts() + " " + YELLOW + BOLD
                 + "[" + agentId + "] change stream open" + RST);
 
@@ -167,8 +178,22 @@ public class AgentWorker implements Runnable {
     }
 
     // ── Shutdown ──────────────────────────────────────────────────────────────
+    /** Graceful stop — remove the session doc (like a clean ZK session close). */
     public void shutdown() {
         running.set(false);
+        heartbeat.deregister();
+        ChangeStreamIterable<Document> c = cursor;
+        if (c != null) {
+            try { c.cursor().close(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Simulate a hard crash — stop heartbeating but leave the session doc to go
+     *  stale, so SessionMonitor (then the TTL index) detects the loss like a real
+     *  process death. Used by the /agents/{id}/kill demo endpoint. */
+    public void simulateCrash() {
+        running.set(false);
+        heartbeat.simulateCrash();
         ChangeStreamIterable<Document> c = cursor;
         if (c != null) {
             try { c.cursor().close(); } catch (Exception ignored) {}

@@ -29,7 +29,10 @@ public class AgentRegistry {
     private final AtomicInteger                         counter = new AtomicInteger(0);
 
     private final MongoCollection<Document> jobQueue;
+    private final MongoCollection<Document> sessions;
     private final ObservabilityStore        store;
+    private final String                    agentType;
+    private final String                    site;
 
     /** Holds the worker and its backing thread together. */
     private static class AgentEntry {
@@ -38,9 +41,16 @@ public class AgentRegistry {
         AgentEntry(AgentWorker w, Thread t) { worker = w; thread = t; }
     }
 
-    public AgentRegistry(MongoCollection<Document> jobQueue, ObservabilityStore store) {
-        this.jobQueue = jobQueue;
-        this.store    = store;
+    public AgentRegistry(MongoCollection<Document> jobQueue,
+                         MongoCollection<Document> sessions,
+                         ObservabilityStore store,
+                         String agentType,
+                         String site) {
+        this.jobQueue  = jobQueue;
+        this.sessions  = sessions;
+        this.store     = store;
+        this.agentType = agentType;
+        this.site      = site;
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -51,7 +61,7 @@ public class AgentRegistry {
      */
     public String register() {
         String      agentId = "agent-" + counter.incrementAndGet();
-        AgentWorker worker  = new AgentWorker(agentId, jobQueue, store);
+        AgentWorker worker  = new AgentWorker(agentId, jobQueue, sessions, store, agentType, site);
         Thread      thread  = new Thread(worker, agentId);
         thread.setDaemon(true);
 
@@ -82,6 +92,27 @@ public class AgentRegistry {
         System.out.println(ts() + " " + YELLOW + BOLD
                 + "[registry] " + CYAN + agentId + YELLOW + " DEREGISTERED" + RST
                 + DIM + "  (total live: " + agents.size() + ")" + RST);
+
+        return true;
+    }
+
+    /**
+     * Simulates a hard crash of an agent: removes it from the registry and stops its
+     * heartbeat WITHOUT deleting the session doc, so the SessionMonitor detects the
+     * loss exactly as it would a real process death.
+     * @return true if found and crashed, false if ID was not registered
+     */
+    public boolean kill(String agentId) {
+        AgentEntry entry = agents.remove(agentId);
+        if (entry == null) return false;
+
+        entry.worker.simulateCrash();
+        store.recordLifecycle(agentId, "CRASHED");
+
+        System.out.println(ts() + " " + YELLOW + BOLD
+                + "[registry] " + CYAN + agentId + YELLOW + " CRASH-SIMULATED" + RST
+                + DIM + "  (heartbeat stopped, session left to expire)  (total live: "
+                + agents.size() + ")" + RST);
 
         return true;
     }
