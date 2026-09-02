@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# run-seed.sh — build (if needed) and run Seed to populate verify-demo collections
+#
+# Usage:
+#   scripts-java/run-seed.sh           # uses scripts-java/.env
+#   scripts-java/run-seed.sh --rebuild # force mvn package first
+#
+# The script looks for a .env file next to itself (scripts-java/.env).
+# Copy scripts-java/.env.example → scripts-java/.env and fill in your values.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/.env"
+JAR="$SCRIPT_DIR/target/verify-demo.jar"
+
+# ── Load .env ─────────────────────────────────────────────────────────────────
+if [[ -f "$ENV_FILE" ]]; then
+    echo "→ Loading config from $ENV_FILE"
+    set -o allexport
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+    set +o allexport
+else
+    echo "WARNING: $ENV_FILE not found — using environment variables as-is."
+    echo "         Run:  cp $SCRIPT_DIR/.env.example $ENV_FILE"
+    echo "         Then edit $ENV_FILE and set MONGODB_URI."
+    echo ""
+fi
+
+# ── Guard: MONGODB_URI must be set ────────────────────────────────────────────
+if [[ -z "${MONGODB_URI:-}" ]]; then
+    echo "ERROR: MONGODB_URI is not set."
+    echo "       Set it in $ENV_FILE or export it before running this script."
+    exit 1
+fi
+
+# ── Build if JAR is missing or --rebuild was requested ───────────────────────
+REBUILD=false
+for arg in "$@"; do
+    [[ "$arg" == "--rebuild" ]] && REBUILD=true
+done
+
+if [[ "$REBUILD" == "true" || ! -f "$JAR" ]]; then
+    echo "→ Building JAR..."
+    (cd "$SCRIPT_DIR" && mvn package -q)
+    echo "→ Build complete: $JAR"
+fi
+
+# ── Run ───────────────────────────────────────────────────────────────────────
+echo "→ Seeding verify-demo database..."
+echo ""
+exec java -cp "$JAR" com.ibm.verify.demo.Seed
