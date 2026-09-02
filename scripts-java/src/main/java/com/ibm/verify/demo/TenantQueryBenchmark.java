@@ -59,8 +59,15 @@ public class TenantQueryBenchmark {
         String name,
         String description,
         FilterSupplier filterSupplier,
-        boolean fetchAllDocs
-    ) {}
+        boolean fetchAllDocs,
+        int limitDocs          // 0 = no limit (fetch all / first-only per fetchAllDocs)
+    ) {
+        // Convenience constructor for existing callers that don't set a limit
+        QueryScenario(String id, String name, String description,
+                      FilterSupplier filterSupplier, boolean fetchAllDocs) {
+            this(id, name, description, filterSupplier, fetchAllDocs, 0);
+        }
+    }
 
     record LatencyStats(
         long minUs,
@@ -97,7 +104,9 @@ public class TenantQueryBenchmark {
         // Warmup phase
         for (int i = 0; i < WARMUP_ITERS; i++) {
             Bson filter = scenario.filterSupplier().get();
-            try (MongoCursor<Document> cursor = collection.find(filter).iterator()) {
+            FindIterable<Document> iterable = collection.find(filter);
+            if (scenario.limitDocs() > 0) iterable = iterable.limit(scenario.limitDocs());
+            try (MongoCursor<Document> cursor = iterable.iterator()) {
                 if (scenario.fetchAllDocs()) {
                     while (cursor.hasNext()) cursor.next();
                 } else {
@@ -114,7 +123,9 @@ public class TenantQueryBenchmark {
             Bson filter = scenario.filterSupplier().get();
             int count = 0;
             long start = System.nanoTime();
-            try (MongoCursor<Document> cursor = collection.find(filter).iterator()) {
+            FindIterable<Document> iterable = collection.find(filter);
+            if (scenario.limitDocs() > 0) iterable = iterable.limit(scenario.limitDocs());
+            try (MongoCursor<Document> cursor = iterable.iterator()) {
                 if (scenario.fetchAllDocs()) {
                     while (cursor.hasNext()) {
                         cursor.next();
@@ -261,69 +272,69 @@ public class TenantQueryBenchmark {
                 new QueryScenario(
                     "Q2.1",
                     "Plans: ISV_PAID_SUBSCRIPTION_BASE",
-                    "Multikey index scan: { tenantPlans: 'ISV_PAID_SUBSCRIPTION_BASE' }",
+                    "Multikey index scan: { tenantPlans: 'ISV_PAID_SUBSCRIPTION_BASE' } LIMIT 100",
                     () -> Filters.eq("tenantPlans", "ISV_PAID_SUBSCRIPTION_BASE"),
-                    true
+                    true, 100
                 ),
                 new QueryScenario(
                     "Q2.2",
                     "Plans: TRIAL_BASE",
-                    "Multikey index scan: { tenantPlans: 'TRIAL_BASE' }",
+                    "Multikey index scan: { tenantPlans: 'TRIAL_BASE' } LIMIT 100",
                     () -> Filters.eq("tenantPlans", "TRIAL_BASE"),
-                    true
+                    true, 100
                 ),
                 new QueryScenario(
                     "Q2.3",
                     "Plans: CIC_ENTERPRISE",
-                    "Multikey index scan: { tenantPlans: 'CIC_ENTERPRISE' }",
+                    "Multikey index scan: { tenantPlans: 'CIC_ENTERPRISE' } LIMIT 100",
                     () -> Filters.eq("tenantPlans", "CIC_ENTERPRISE"),
-                    true
+                    true, 100
                 ),
 
                 // ── 3. Extended Data Queries ─────────────────────────────────
                 new QueryScenario(
                     "Q3.1",
                     "Extended Data: IS_FEDRAMP_TENANT = true",
-                    "ElemMatch on array: { extendedData: { $elemMatch: { key: 'IS_FEDRAMP_TENANT', value: 'true' } } }",
+                    "ElemMatch on array: { extendedData: { $elemMatch: { key: 'IS_FEDRAMP_TENANT', value: 'true' } } } LIMIT 100",
                     () -> Filters.elemMatch("extendedData", Filters.and(Filters.eq("key", "IS_FEDRAMP_TENANT"), Filters.eq("value", "true"))),
-                    true
+                    true, 100
                 ),
                 new QueryScenario(
                     "Q3.2",
                     "Extended Data: tms_operations_user",
-                    "ElemMatch on array: { extendedData: { $elemMatch: { key: 'tms_operations_user', value: '<testcase_user>' } } }",
+                    "ElemMatch on array: { extendedData: { $elemMatch: { key: 'tms_operations_user', value: '<testcase_user>' } } } LIMIT 100",
                     () -> Filters.elemMatch("extendedData", Filters.and(Filters.eq("key", "tms_operations_user"), Filters.eq("value", "<testcase_user>"))),
-                    true
+                    true, 100
                 ),
                 new QueryScenario(
                     "Q3.3",
                     "Extended Data: Key Only (tenant_preferred_lang)",
-                    "Subdocument dot-notation: { 'extendedData.key': 'tenant_preferred_lang' }",
+                    "Subdocument dot-notation: { 'extendedData.key': 'tenant_preferred_lang' } LIMIT 100",
                     () -> Filters.eq("extendedData.key", "tenant_preferred_lang"),
-                    true
+                    true, 100
                 ),
 
                 // ── 4. Geography & Status Queries ────────────────────────────
                 new QueryScenario(
                     "Q4.1",
                     "Geography: NorthAmerica",
-                    "Compound prefix scan: { geography: 'NorthAmerica' }",
+                    "Compound prefix scan: { geography: 'NorthAmerica' } LIMIT 100",
                     () -> Filters.eq("geography", "NorthAmerica"),
-                    true
+                    true, 100
                 ),
                 new QueryScenario(
                     "Q4.2",
                     "Geography: Europe (Active Only)",
-                    "Compound index scan: { geography: 'Europe', status: 'active' }",
+                    "Compound index scan: { geography: 'Europe', status: 'active' } LIMIT 100",
                     () -> Filters.and(Filters.eq("geography", "Europe"), Filters.eq("status", "active")),
-                    true
+                    true, 100
                 ),
                 new QueryScenario(
                     "Q4.3",
                     "Geography: Japan (Suspended Only)",
-                    "Compound index scan: { geography: 'Japan', status: 'suspended' }",
+                    "Compound index scan: { geography: 'Japan', status: 'suspended' } LIMIT 100",
                     () -> Filters.and(Filters.eq("geography", "Japan"), Filters.eq("status", "suspended")),
-                    true
+                    true, 100
                 )
             );
 
