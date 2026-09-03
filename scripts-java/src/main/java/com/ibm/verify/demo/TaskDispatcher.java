@@ -97,7 +97,7 @@ public class TaskDispatcher {
         MongoCollection<Document> sessions = db.getCollection("agentSessions");
 
         // ── Seed if empty ─────────────────────────────────────────────────────
-        JobSeeder seeder = new JobSeeder(jobQueue, sessions, SEED_BATCH);
+        JobSeeder seeder = new JobSeeder(db, jobQueue, SEED_BATCH);
         seeder.run();
 
         // Confirm write to MongoDB — counters printed before agents start
@@ -212,7 +212,7 @@ public class TaskDispatcher {
         System.out.println(String.format("  %-26s %s", DIM + "initial agents"  + RST, CYAN + INITIAL_AGENTS                  + RST));
         System.out.println(String.format("  %-26s %s", DIM + "agent type / site" + RST, CYAN + AGENT_TYPE + " / " + SITE     + RST));
         System.out.println(String.format("  %-26s %s", DIM + "heartbeat interval" + RST, CYAN + SessionHeartbeat.DEFAULT_HEARTBEAT_INTERVAL_MS + "ms" + RST));
-        System.out.println(String.format("  %-26s %s", DIM + "session lease"   + RST, CYAN + SessionMonitor.DEFAULT_LEASE_MS + "ms" + DIM + "  (ttl backstop " + SessionHeartbeat.DEFAULT_SESSION_TTL_MS + "ms)" + RST));
+        System.out.println(String.format("  %-26s %s", DIM + "session timeout"  + RST, CYAN + SessionHeartbeat.DEFAULT_SESSION_TTL_MS + "ms" + DIM + "  (TTL-reaped; detect via change stream)" + RST));
         System.out.println(String.format("  %-26s %s", DIM + "produce interval" + RST, CYAN + JobProducer.PRODUCE_INTERVAL_MS + "ms" + RST));
         System.out.println(String.format("  %-26s %s", DIM + "work range"   + RST, CYAN + AgentWorker.WORK_MIN_MS + "–" + AgentWorker.WORK_MAX_MS + "ms" + RST));
         System.out.println(String.format("  %-26s %s", DIM + "fail rate"    + RST, CYAN + AgentWorker.FAIL_RATE   + RST));

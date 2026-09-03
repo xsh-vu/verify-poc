@@ -10,7 +10,6 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
-import java.util.Date;
 import java.util.List;
 import java.util.concurrent.Executors;
 
@@ -147,14 +146,18 @@ public class EmbeddedHttpServer {
             send(ex, 405, "text/plain", "Method Not Allowed");
             return;
         }
-        long now = System.currentTimeMillis();
+        // Compute heartbeat age server-side ($$NOW − lastHeartbeat) so it matches the
+        // server-written timestamps rather than mixing in this host's clock.
+        List<Document> pipeline = List.of(new Document("$set",
+                new Document("heartbeatAgeMs",
+                        new Document("$subtract", List.of("$$NOW", "$lastHeartbeat")))));
         StringBuilder sb = new StringBuilder("[");
         boolean first = true;
-        for (Document s : sessions.find()) {
+        for (Document s : sessions.aggregate(pipeline)) {
             if (!first) sb.append(",");
             first = false;
-            Date hb  = s.getDate("lastHeartbeat");
-            long age = hb != null ? now - hb.getTime() : -1;
+            Number ageNum = s.get("heartbeatAgeMs", Number.class);
+            long age = ageNum != null ? ageNum.longValue() : -1;
             sb.append("\n  {\"sessionId\":\"").append(s.get("_id")).append("\"")
               .append(",\"agentId\":\"").append(s.getString("agentId")).append("\"")
               .append(",\"agentType\":\"").append(s.getString("agentType")).append("\"")

@@ -2,6 +2,7 @@ package com.ibm.verify.demo;
 
 import com.ibm.verify.session.AgentSession;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import org.bson.Document;
@@ -29,15 +30,15 @@ public class JobSeeder {
         return DIM + LocalTime.now().toString().substring(0, 12) + RST;
     }
 
-    private final MongoCollection<Document> jobQueue;
-    private final MongoCollection<Document> sessions;
+    private final MongoDatabase              db;
+    private final MongoCollection<Document>  jobQueue;
     private final int batchSize;
 
-    public JobSeeder(MongoCollection<Document> jobQueue,
-                     MongoCollection<Document> sessions,
+    public JobSeeder(MongoDatabase db,
+                     MongoCollection<Document> jobQueue,
                      int batchSize) {
+        this.db        = db;
         this.jobQueue  = jobQueue;
-        this.sessions  = sessions;
         this.batchSize = batchSize;
     }
 
@@ -50,12 +51,12 @@ public class JobSeeder {
         jobQueue.createIndex(Indexes.ascending("status"),
                 new IndexOptions().background(true));
 
-        // agentSessions indexes (TTL backstop + monitor lookups) — from the module,
-        // so the POC and production create them identically.
-        AgentSession.ensureIndexes(sessions);
+        // agentSessions setup (TTL cleanup + type lookup + change-stream pre-images) —
+        // from the module, so the POC and production set it up identically.
+        AgentSession.ensureIndexes(db);
 
         System.out.println(ts() + " " + DIM
-                + "[seeder] indexes ensured (jobQueue.status, agentSessions TTL + lookups)" + RST);
+                + "[seeder] setup ensured (jobQueue.status, agentSessions TTL + pre-images)" + RST);
 
         // Insert initial batch
         if (batchSize <= 0) return;

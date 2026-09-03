@@ -36,36 +36,49 @@ new Thread(monitor).start();
 
 Or just run the bundled app: `com.ibm.verify.session.SessionMonitorApp`.
 
-**One-time setup** (indexes — TTL backstop + monitor lookups):
+**One-time setup** (TTL cleanup index, type-lookup index, change-stream pre-images):
 
 ```java
-AgentSession.ensureIndexes(db.getCollection("agentSessions"));
+AgentSession.ensureIndexes(db);   // default "agentSessions" collection
 ```
 
 ## How it works
 
+Most of the mechanism lives in MongoDB, so the application maintains almost none of it:
+
 - Each session is a document in `agentSessions` (`_id` = unique session id, plus
   `agentId`, `agentType`, `site`, `payload`, `lastHeartbeat`, `expiresAt`).
-- **Detection** = heartbeat + lease + monitor. The monitor declares an instance
-  offline once `lastHeartbeat` is older than `LEASE_MS`, fires your listener, and
-  deletes the doc. Latency ≈ `LEASE_MS + MONITOR_INTERVAL_MS`.
-- **Cleanup / bounded growth** = a TTL index on `expiresAt`. `LEASE_MS` is kept
-  shorter than `SESSION_TTL_MS`, so the monitor always reacts before the TTL reaps
-  the doc; the TTL is only the backstop if the monitor itself is down.
-- **Graceful vs. crash**: `close()` deletes the session immediately (no alert);
-  a crash simply stops renewals and is caught by the lease.
+- **Timestamps are server-side.** `start()` and each renewal are pipeline updates that
+  set `lastHeartbeat = $$NOW` and `expiresAt = $$NOW + SESSION_TTL_MS`. No client clock
+  is involved, so the lease is immune to per-host clock drift.
+- **Cleanup is MongoDB's job.** A TTL index on `expiresAt` removes a session the moment
+  it lapses — this *is* the ephemeral-node cleanup; nothing in your code deletes sessions.
+- **Detection is push-based.** `SessionMonitor` watches a change stream for `delete`
+  events. Using the delete pre-image it distinguishes a crash (doc still `ALIVE` when the
+  TTL reaps it → fires your listener) from a graceful exit (marked `LEFT` first → ignored).
+- **Graceful vs. crash**: `close()` marks the session `LEFT` and deletes it immediately
+  (no alert); a crash simply stops renewals, the doc lapses, and the TTL reaps it.
+
+> **Detection latency** is bounded by MongoDB's TTL monitor, which runs about once a
+> minute — so "offline" can lag up to ~`SESSION_TTL_MS` + 60s. That's the trade-off for
+> pushing cleanup onto MongoDB; if you need sub-second failover, keep a lease-sweep
+> monitor instead.
+
+## Requirements
+
+- A replica set / Atlas (change streams).
+- **MongoDB 6.0+** with change-stream pre-images — `ensureIndexes(...)` enables them via
+  `collMod`.
 
 ## Configuration (env vars, all optional)
 
 | Var | Default | Meaning |
 |---|---|---|
 | `HEARTBEAT_INTERVAL_MS` | `3000` | how often each agent renews |
-| `SESSION_TTL_MS` | `30000` | TTL backstop lease written to `expiresAt` |
-| `LEASE_MS` | `9000` | missed-heartbeat threshold for "offline" |
-| `MONITOR_INTERVAL_MS` | `2000` | how often the monitor sweeps |
+| `SESSION_TTL_MS` | `30000` | session timeout — written to `expiresAt`, reaped by the TTL index |
 
-All are also settable per-instance via constructor args (`SessionHeartbeat`,
-`SessionMonitor`) so nothing forces env-based config in production.
+Both are also settable per-instance via `SessionHeartbeat` constructor args, so nothing
+forces env-based config in production.
 
 ## API surface
 
@@ -73,7 +86,7 @@ All are also settable per-instance via constructor args (`SessionHeartbeat`,
 |---|---|
 | `AgentSession` | one-line facade (`AutoCloseable`) + `ensureIndexes(...)` |
 | `SessionHeartbeat` | lower-level register/renew/deregister if you need it |
-| `SessionMonitor` | the detector (`Runnable`, or call `sweep()` from your scheduler) |
+| `SessionMonitor` | the change-stream detector (`Runnable`; run one instance) |
 | `SessionListener` | your recovery hook; `ExpiredSession` carries the context |
 | `SessionMonitorApp` | ready-to-run standalone monitor (copy as a template) |
 

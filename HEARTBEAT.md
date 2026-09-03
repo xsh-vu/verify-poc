@@ -7,8 +7,8 @@ The task dispatcher can now **detect when an agent instance goes offline** — w
 | ZooKeeper concept | Our MongoDB implementation |
 |---|---|
 | Ephemeral node under a session | A document in `agentSessions` (unique `_id` + payload) |
-| Node auto-removed on session loss | Heartbeat lapses → detected by monitor → deleted; TTL index as backstop |
-| Session-expiry / NodeDeleted callback | `SessionListener.onSessionExpired(...)` — your recovery hook |
+| Node auto-removed on session loss | Heartbeat lapses → **TTL index** reaps the doc server-side |
+| Session-expiry / NodeDeleted callback | Change stream on the delete → `SessionListener.onSessionExpired(...)`, your recovery hook |
 | "All instances of a role gone" | `allInstancesDown()` on the event |
 
 ## New data model — `agentSessions`
@@ -28,25 +28,28 @@ One document per live instance:
 }
 ```
 
-Indexes created automatically at startup: TTL on `expiresAt`, plus `{agentType, status}` and `{lastHeartbeat}` to support detection.
+Set up automatically at startup: a **TTL index** on `expiresAt` (the authoritative cleanup), a `{agentType, status}` index for the "any live instance of this type?" lookup, and **change-stream pre-images** enabled on the collection (so the monitor can read a deleted session's fields). Requires MongoDB 6.0+.
 
 ## How it works — the session lifecycle
 
-1. **Register** — when an agent starts, it inserts its session doc.
-2. **Renew** — a dedicated heartbeat thread updates `lastHeartbeat`/`expiresAt` every `HEARTBEAT_INTERVAL_MS`. This runs on its **own thread**, so a long-running job never delays the heartbeat and makes a healthy agent look dead.
-3. **Graceful stop** — the agent deletes its own session doc (clean, expected).
-4. **Crash** — the agent stops renewing. `SessionMonitor` sweeps every `MONITOR_INTERVAL_MS`, finds any `ALIVE` session with no heartbeat for longer than `LEASE_MS`, marks it `DOWN`, **calls your listener**, and removes the doc.
+1. **Register** — when an agent starts, it upserts its session doc. Timestamps are
+   computed **server-side** (`lastHeartbeat = $$NOW`, `expiresAt = $$NOW + SESSION_TTL_MS`),
+   so no client clock is involved.
+2. **Renew** — a dedicated heartbeat thread reissues that server-side update every `HEARTBEAT_INTERVAL_MS`, pushing `expiresAt` forward. It runs on its **own thread**, so a long-running job never delays the heartbeat and makes a healthy agent look dead.
+3. **Graceful stop** — the agent marks its session `LEFT` and deletes it (clean, expected — no alert).
+4. **Crash** — the agent stops renewing. `expiresAt` lapses, the **TTL index reaps the doc** server-side, and `SessionMonitor`'s change stream turns that delete into a **call to your listener**.
 
-## The key design decision: lease vs. TTL (two layers)
+## The key design decision: push it onto MongoDB
 
-There are two independent timeouts, and this separation matters:
+The whole mechanism is offloaded to MongoDB so the application maintains almost none of it:
 
-- **`LEASE_MS` (default 9s)** — the *application-level* threshold the monitor uses to declare an instance offline. This is your **detection** signal, with deterministic latency (≈ `LEASE_MS + MONITOR_INTERVAL_MS`).
-- **`SESSION_TTL_MS` (default 30s)** — the value written to `expiresAt` for the TTL index. This is a **safety net** that bounds the collection's size if the monitor itself is not running.
+- **Timestamps** — server-side via `$$NOW`, immune to per-host clock drift.
+- **Cleanup** — a single TTL index on `expiresAt` removes a lapsed session automatically. This *is* the ephemeral-node cleanup; nothing in your code deletes sessions. It directly answers the concern raised in the sync — **MongoDB doesn't auto-remove stale nodes like ZooKeeper ephemerals** — by making the TTL index the authoritative reaper.
+- **Detection** — `SessionMonitor` watches a change stream for `delete` events and uses the delete **pre-image** to tell a crash (doc still `ALIVE` when the TTL reaps it → fire the listener) from a graceful exit (marked `LEFT` first → ignored). No polling, no sweep.
 
-`LEASE_MS` is deliberately **shorter** than `SESSION_TTL_MS` so the monitor always detects and reacts *before* the TTL index deletes the document. This directly addresses the concern raised in the sync — **MongoDB doesn't auto-remove stale nodes like ZooKeeper ephemerals, so the collection could grow unbounded.** The TTL index provides that automatic cleanup as a backstop; the monitor handles fast, reliable detection.
+There is now a **single timeout** — `SESSION_TTL_MS`, the session's time-to-live — rather than a separate lease.
 
-> Note: MongoDB's TTL background task runs roughly once a minute, so TTL alone is too coarse for detection — that's why it's the backstop, not the primary signal.
+> **Trade-off — detection latency.** MongoDB's TTL background task runs roughly once a minute, so "offline" can lag up to ~`SESSION_TTL_MS` + 60s. That is the cost of pushing cleanup onto MongoDB. If you need sub-second failover like ZooKeeper, run a lease-sweep monitor instead of (or alongside) the TTL.
 
 ## Integration surface — what your application actually changes
 
@@ -64,8 +67,8 @@ try (AgentSession session = AgentSession.join(db, agentId, "ENVOPS", site)) {
 
 No changes to your job loop, change streams, or data model. **Detection needs zero
 code in the agents** — run `SessionMonitor` (or the bundled `SessionMonitorApp`) once,
-anywhere, pointed at the same database. One-time index setup:
-`AgentSession.ensureIndexes(db.getCollection("agentSessions"))`.
+anywhere, pointed at the same database. One-time setup (TTL cleanup index, type-lookup
+index, change-stream pre-images): `AgentSession.ensureIndexes(db)`.
 
 ## Plugging in your recovery action
 
@@ -93,7 +96,7 @@ The event gives you everything to decide: `agentId`, `agentType`, `site`, `lastH
 | `DELETE /agents/{id}` | Graceful stop — removes the session cleanly (no alert) |
 | `POST /agents/add`, `GET /agents`, `GET /report` | (existing) |
 
-Demo: start the dispatcher, `curl localhost:8080/sessions`, then `curl -X POST localhost:8080/agents/agent-2/kill` and watch the monitor log `session EXPIRED` and invoke the handler ~`LEASE_MS` later.
+Demo: start the dispatcher, `curl localhost:8080/sessions`, then `curl -X POST localhost:8080/agents/agent-2/kill` and watch the recovery handler fire once the session lapses and the TTL index reaps it (see the latency note above).
 
 ## Configuration (environment variables)
 
@@ -102,11 +105,9 @@ Demo: start the dispatcher, `curl localhost:8080/sessions`, then `curl -X POST l
 | `AGENT_TYPE` | `ENVOPS` | Role stamped on sessions |
 | `SITE` | `site-a` | This dispatcher's region |
 | `HEARTBEAT_INTERVAL_MS` | `3000` | How often each agent renews |
-| `SESSION_TTL_MS` | `30000` | TTL backstop lease |
-| `LEASE_MS` | `9000` | Missed-heartbeat threshold for "offline" |
-| `MONITOR_INTERVAL_MS` | `2000` | How often the monitor sweeps |
+| `SESSION_TTL_MS` | `30000` | Session timeout — written to `expiresAt`, reaped by the TTL index |
 
-Rule of thumb: keep `LEASE_MS` a small multiple of `HEARTBEAT_INTERVAL_MS` (tolerate ~2–3 missed beats), and keep it comfortably below `SESSION_TTL_MS`.
+Rule of thumb: keep `SESSION_TTL_MS` a small multiple of `HEARTBEAT_INTERVAL_MS` (tolerate ~2–3 missed beats). Detection fires once the TTL index reaps the lapsed doc (~once a minute).
 
 ## Where the code lives
 

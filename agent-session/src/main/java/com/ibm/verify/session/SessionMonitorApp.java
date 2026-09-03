@@ -3,6 +3,7 @@ package com.ibm.verify.session;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoDatabase;
 import org.bson.Document;
 
 import java.time.LocalTime;
@@ -22,7 +23,7 @@ import java.time.LocalTime;
  *       com.ibm.verify.session.SessionMonitorApp
  *
  * Env: MONGODB_URI (required), MONGO_DB (default verify-demo),
- *      SESSIONS_COLLECTION (default agentSessions), LEASE_MS, MONITOR_INTERVAL_MS.
+ *      SESSIONS_COLLECTION (default agentSessions).
  */
 public final class SessionMonitorApp {
 
@@ -36,8 +37,9 @@ public final class SessionMonitorApp {
         String coll   = env("SESSIONS_COLLECTION", AgentSession.DEFAULT_COLLECTION);
 
         try (MongoClient client = MongoClients.create(uri)) {
-            MongoCollection<Document> sessions = client.getDatabase(dbName).getCollection(coll);
-            AgentSession.ensureIndexes(sessions);
+            MongoDatabase database = client.getDatabase(dbName);
+            MongoCollection<Document> sessions = database.getCollection(coll);
+            AgentSession.ensureIndexes(database, coll);
 
             // ── The follow-up action ──────────────────────────────────────────
             // Replace this body with your recovery logic.
@@ -56,7 +58,7 @@ public final class SessionMonitorApp {
             Runtime.getRuntime().addShutdownHook(new Thread(monitor::shutdown));
 
             System.out.println(ts() + " session monitor watching " + dbName + "." + coll
-                    + "  (lease " + monitor.leaseMs() + "ms, sweep " + monitor.sweepIntervalMs() + "ms)");
+                    + "  (change-stream delete events; TTL-driven expiry)");
             monitor.run();   // blocks until shutdown
         }
     }
