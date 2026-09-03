@@ -9,6 +9,10 @@ PLAN.md
 # Maven shade-plugin build artifact
 scripts-java/dependency-reduced-pom.xml
 
+# Java build output (both modules)
+target/
+agent-session/target/
+
 # Terraform — credentials and local state never committed
 terraform/terraform.tfvars
 terraform/.terraform/

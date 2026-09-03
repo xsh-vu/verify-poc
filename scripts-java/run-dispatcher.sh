@@ -44,7 +44,9 @@ done
 
 if [[ "$REBUILD" == "true" || ! -f "$JAR" ]]; then
     echo "→ Building JAR..."
-    (cd "$SCRIPT_DIR" && mvn package -q)
+    # Reactor build from the repo root: scripts-java depends on the agent-session
+    # module, so build it and its module dependencies together (-pl … -am).
+    (cd "$SCRIPT_DIR/.." && mvn -q -pl scripts-java -am package)
     echo "→ Build complete: $JAR"
 fi
 

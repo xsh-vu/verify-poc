@@ -41,6 +41,9 @@ package com.ibm.verify.demo;
 //   curl           http://localhost:8080/agents             # list live agents
 //   curl           http://localhost:8080/report             # observability JSON
 
+import com.ibm.verify.session.SessionHeartbeat;
+import com.ibm.verify.session.SessionListener;
+import com.ibm.verify.session.SessionMonitor;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
@@ -67,6 +70,8 @@ public class TaskDispatcher {
     static final long   AGENT_START_DELAY_MS= longEnv("AGENT_START_DELAY_MS", 5_000);
     static final int    SEED_BATCH          = intEnv("SEED_BATCH",           10);
     static final int    HTTP_PORT           = intEnv("HTTP_PORT",            8080);
+    static final String AGENT_TYPE          = envStr("AGENT_TYPE",           "ENVOPS");
+    static final String SITE                = envStr("SITE",                 "site-a");
 
     static String envStr(String k, String def)  { String v = System.getenv(k); return v != null ? v : def; }
     static int    intEnv(String k, int    def)  { String v = System.getenv(k); return v != null ? Integer.parseInt(v) : def; }
@@ -89,9 +94,10 @@ public class TaskDispatcher {
         MongoClient              client   = MongoClients.create(URI);
         MongoDatabase            db       = client.getDatabase(DB_NAME);
         MongoCollection<Document> jobQueue = db.getCollection("jobQueue");
+        MongoCollection<Document> sessions = db.getCollection("agentSessions");
 
         // ── Seed if empty ─────────────────────────────────────────────────────
-        JobSeeder seeder = new JobSeeder(jobQueue, SEED_BATCH);
+        JobSeeder seeder = new JobSeeder(db, jobQueue, SEED_BATCH);
         seeder.run();
 
         // Confirm write to MongoDB — counters printed before agents start
@@ -109,7 +115,39 @@ public class TaskDispatcher {
         repThread.setDaemon(true);
 
         // ── Registry ──────────────────────────────────────────────────────────
-        AgentRegistry registry = new AgentRegistry(jobQueue, store);
+        AgentRegistry registry = new AgentRegistry(jobQueue, sessions, store, AGENT_TYPE, SITE);
+
+        // ── Crash detection (ZooKeeper session-expiry equivalent) ─────────────
+        // SessionMonitor detects a lost session; this listener is the follow-up
+        // action. Replace the body with the customer's recovery logic.
+        SessionListener onOffline = ev -> {
+            System.out.println(ts() + " " + YELLOW + BOLD + "[recovery] " + RST + YELLOW
+                    + ev.agentId + " (" + ev.agentType + " @ " + ev.site + ") went OFFLINE"
+                    + DIM + "  — no heartbeat for " + ev.millisSinceHeartbeat + "ms" + RST);
+            store.recordLifecycle(ev.agentId, "OFFLINE");
+
+            if (ev.allInstancesDown()) {
+                System.out.println(ts() + " " + YELLOW + BOLD
+                        + "[recovery] ALL " + ev.agentType + " instances are DOWN at " + ev.site + RST);
+                // ───────────────────────────────────────────────────────────────
+                //  >>> CUSTOMER FOLLOW-UP ACTION GOES HERE <<<
+                //  e.g. fail this agent-type's work over to another site/region
+                //  (assumes jobs carry `targetType` and `site` fields):
+                //
+                //  long moved = jobQueue.updateMany(
+                //      Filters.and(Filters.eq("targetType", ev.agentType),
+                //                  Filters.eq("site", ev.site),
+                //                  Filters.in("status", "PENDING", "PROCESSING")),
+                //      Updates.combine(Updates.set("site", FAILOVER_SITE),
+                //                      Updates.set("status", "PENDING"),
+                //                      Updates.unset("claimedBy")));
+                //  ...or page on-call, flip a routing flag, etc.
+                // ───────────────────────────────────────────────────────────────
+            }
+        };
+        SessionMonitor monitor   = new SessionMonitor(sessions, onOffline);
+        Thread         monThread = new Thread(monitor, "session-monitor");
+        monThread.setDaemon(true);
 
         // ── Producer ──────────────────────────────────────────────────────────
         JobProducer producer   = new JobProducer(jobQueue);
@@ -117,7 +155,7 @@ public class TaskDispatcher {
         prodThread.setDaemon(true);
 
         // ── HTTP server ───────────────────────────────────────────────────────
-        EmbeddedHttpServer httpServer = new EmbeddedHttpServer(registry, store);
+        EmbeddedHttpServer httpServer = new EmbeddedHttpServer(registry, store, sessions);
 
         // ── Startup banner ────────────────────────────────────────────────────
         printBanner();
@@ -125,6 +163,7 @@ public class TaskDispatcher {
         // ── Start components (order matters for clean output) ─────────────────
         repThread.start();
         prodThread.start();
+        monThread.start();
         httpServer.start();
 
         // Grace delay — gives you a window to observe PENDING docs in Atlas
@@ -153,6 +192,7 @@ public class TaskDispatcher {
                     + "[main] shutdown signal received..." + RST);
             httpServer.stop();
             registry.shutdownAll();
+            monitor.shutdown();
             reporter.shutdown();
             producer.shutdown();
             client.close();
@@ -170,6 +210,9 @@ public class TaskDispatcher {
         System.out.println(DBAR);
         System.out.println(String.format("  %-26s %s", DIM + "database"    + RST, CYAN + DB_NAME                             + RST));
         System.out.println(String.format("  %-26s %s", DIM + "initial agents"  + RST, CYAN + INITIAL_AGENTS                  + RST));
+        System.out.println(String.format("  %-26s %s", DIM + "agent type / site" + RST, CYAN + AGENT_TYPE + " / " + SITE     + RST));
+        System.out.println(String.format("  %-26s %s", DIM + "heartbeat interval" + RST, CYAN + SessionHeartbeat.DEFAULT_HEARTBEAT_INTERVAL_MS + "ms" + RST));
+        System.out.println(String.format("  %-26s %s", DIM + "session timeout"  + RST, CYAN + SessionHeartbeat.DEFAULT_SESSION_TTL_MS + "ms" + DIM + "  (TTL-reaped; detect via change stream)" + RST));
         System.out.println(String.format("  %-26s %s", DIM + "produce interval" + RST, CYAN + JobProducer.PRODUCE_INTERVAL_MS + "ms" + RST));
         System.out.println(String.format("  %-26s %s", DIM + "work range"   + RST, CYAN + AgentWorker.WORK_MIN_MS + "–" + AgentWorker.WORK_MAX_MS + "ms" + RST));
         System.out.println(String.format("  %-26s %s", DIM + "fail rate"    + RST, CYAN + AgentWorker.FAIL_RATE   + RST));
@@ -178,8 +221,10 @@ public class TaskDispatcher {
         System.out.println(DBAR);
         System.out.println(BOLD + "  curl commands:" + RST);
         System.out.println(DIM  + "  POST   http://localhost:" + HTTP_PORT + "/agents/add" + RST);
-        System.out.println(DIM  + "  DELETE http://localhost:" + HTTP_PORT + "/agents/{id}" + RST);
+        System.out.println(DIM  + "  DELETE http://localhost:" + HTTP_PORT + "/agents/{id}     (graceful)" + RST);
+        System.out.println(DIM  + "  POST   http://localhost:" + HTTP_PORT + "/agents/{id}/kill  (simulate crash)" + RST);
         System.out.println(DIM  + "  GET    http://localhost:" + HTTP_PORT + "/agents" + RST);
+        System.out.println(DIM  + "  GET    http://localhost:" + HTTP_PORT + "/sessions" + RST);
         System.out.println(DIM  + "  GET    http://localhost:" + HTTP_PORT + "/report" + RST);
         System.out.println(DBAR + "\n");
     }

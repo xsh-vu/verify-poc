@@ -38,8 +38,11 @@ cp scripts-java/.env.example scripts-java/.env
 
 ### 2. Build
 
+`scripts-java` depends on the `agent-session` module, so build from the repo root
+(the reactor builds `agent-session` first):
+
 ```bash
-cd scripts-java && mvn package
+mvn -q -pl scripts-java -am package    # from the repo root
 ```
 
 The shaded JAR is written to `scripts-java/target/verify-demo.jar`.  
